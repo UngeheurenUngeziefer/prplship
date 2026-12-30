@@ -1,0 +1,47 @@
+name: IndexNow
+
+# Tells Bing, Yandex and the other IndexNow search engines about every page in the live sitemap,
+# so new and changed pages get indexed in days instead of weeks. The key is public by design.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SITE: https://prplship.com
+      INDEXNOW_KEY: 2c2057eda22e7d10e69774c733846b1b
+    steps:
+      - name: Submit sitemap URLs
+        shell: python
+        run: |
+          import json, os, time, urllib.request, xml.etree.ElementTree as ET
+          site, key = os.environ["SITE"].rstrip("/"), os.environ["INDEXNOW_KEY"]
+          ua = {"User-Agent": "indexnow-submit"}
+          def get(url):
+              with urllib.request.urlopen(urllib.request.Request(url, headers=ua), timeout=30) as r:
+                  return r.read()
+          # The deploy may still be rolling out: wait until the key file is live.
+          for attempt in range(20):
+              try:
+                  if get(f"{site}/{key}.txt").decode().strip() == key:
+                      break
+              except Exception as e:
+                  print("key file not ready:", e)
+              time.sleep(30)
+          else:
+              raise SystemExit(f"{site}/{key}.txt never served the key")
+          ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+          urls = [l.text.strip() for l in ET.fromstring(get(f"{site}/sitemap.xml")).iter(f"{ns}loc") if l.text]
+          print(len(urls), "URLs in the sitemap")
+          host = site.split("://", 1)[1]
+          for i in range(0, len(urls), 10000):
+              body = json.dumps({"host": host, "key": key, "keyLocation": f"{site}/{key}.txt",
+                                 "urlList": urls[i:i + 10000]}).encode()
+              req = urllib.request.Request("https://api.indexnow.org/indexnow", data=body,
+                                           headers={"Content-Type": "application/json; charset=utf-8", **ua})
+              with urllib.request.urlopen(req, timeout=60) as r:
+                  print("IndexNow answered", r.status)
